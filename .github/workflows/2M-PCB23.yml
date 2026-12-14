@@ -94,23 +94,61 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # 打 tag 时把三个固件一起发布到 Releases（不打 tag 则只产出 artifact）
+  # 编译成功后自动打 tag + 发 Release：
+  #   - 推 main / 手动触发：自动生成 tag（v<版本>-<日期>-r<运行号>）
+  #   - 手动推了 tag：直接用那个 tag 发
+  # tag 由 GITHUB_TOKEN 创建，不会再触发一次本 workflow。
   release:
-    name: Publish release assets
+    name: Tag and publish release
     needs: build
-    if: startsWith(github.ref, 'refs/tags/')
+    if: |
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' &&
+       (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')))
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
       - name: Download all firmware artifacts
         uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
 
-      - name: Publish to GitHub Releases
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/*.bin
-          generate_release_notes: true
+      - name: Create tag and publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          ls -l dist
+
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            # 版本号取自 Makefile 的 VERSION，日期 + 运行号保证每次唯一
+            VER="$(grep -m1 '^VERSION=' Makefile | cut -d= -f2 | tr -d ' ')"
+            VER="${VER:-0.0.0}"
+            TAG="v${VER}-$(date -u +%Y%m%d)-r${GITHUB_RUN_NUMBER}"
+          fi
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG 已存在，覆盖上传附件"
+            gh release upload "$TAG" dist/*.bin --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            echo "创建 tag $TAG 并发布 Release"
+            gh release create "$TAG" dist/*.bin \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "2M-PCB23 firmware $TAG" \
+              --notes "keepLINK KP-9000-9XHML-X (2M-PCB23 V2.2 / V3.1 / V3.2) 固件。
+
+          - \`*-flash.bin\`：直接烧 Flash 芯片（或已在跑 RTLPlayground 的网页升级）
+          - \`*-oem-upgrade.bin\`：原厂固件网页升级专用，只用一次"
+          fi
+
+      - name: Link the release
+        run: echo "已发布 https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
