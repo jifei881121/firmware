@@ -58,6 +58,20 @@ jobs:
           MACHINE: ${{ matrix.machine }}
         run: make CI=1 MACHINE="$MACHINE"
 
+      # OEM 原厂固件的网页升级需要专门的 installer 包装镜像，
+      # 它不是直接烧片用的那个 bin，必须用 installer/ 生成。
+      - name: Build OEM web-upgrade image
+        env:
+          MACHINE: ${{ matrix.machine }}
+        run: |
+          # installer 固定读 output/rtlplayground.bin 这个软链接作为载荷
+          ln -sfn "$(pwd)/$(ls output/$MACHINE/rtlplayground-v*.bin | head -n1)" output/rtlplayground.bin
+          rm -f installer/output/rtlplayground_oem_upgrade.bin
+          make -C installer
+          mkdir -p dist
+          cp output/"$MACHINE"/*.bin "dist/2M-PCB23-${{ matrix.pcb }}-flash.bin"
+          cp installer/output/rtlplayground_oem_upgrade.bin "dist/2M-PCB23-${{ matrix.pcb }}-oem-upgrade.bin"
+
       - name: Show build result
         env:
           MACHINE: ${{ matrix.machine }}
@@ -66,15 +80,17 @@ jobs:
           {
             echo "### 2M-PCB23-$PCB ($MACHINE)"
             echo
-            sha256sum output/"$MACHINE"/*.bin
-            ls -l output/"$MACHINE"/*.bin
+            echo '```'
+            ls -l dist
+            sha256sum dist/*.bin
+            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
         with:
           name: 2M-PCB23-${{ matrix.pcb }}
-          path: output/${{ matrix.machine }}/*.bin
+          path: dist/*.bin
           if-no-files-found: error
           retention-days: 30
 
